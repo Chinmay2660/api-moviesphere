@@ -1,6 +1,5 @@
 const WINDOW_MS = 60 * 1000; // 1 minute
 const MAX_REQUESTS_PER_WINDOW = 100;
-const MAX_DOWNLOAD_REQUESTS_PER_WINDOW = 8;
 
 function getClientIp(req) {
   // ponytail: use req.ip only (requires trust proxy); raw X-Forwarded-For is client-spoofable
@@ -47,11 +46,6 @@ const rateLimit = createRateLimiter({
   maxRequests: MAX_REQUESTS_PER_WINDOW,
 });
 
-const downloadRateLimit = createRateLimiter({
-  windowMs: WINDOW_MS,
-  maxRequests: MAX_DOWNLOAD_REQUESTS_PER_WINDOW,
-});
-
 if (require.main === module) {
   const hits = [];
   const res = {
@@ -73,9 +67,7 @@ if (require.main === module) {
 
 module.exports = {
   rateLimit,
-  downloadRateLimit,
   createRateLimiter,
   WINDOW_MS,
   MAX_REQUESTS_PER_WINDOW,
-  MAX_DOWNLOAD_REQUESTS_PER_WINDOW,
 };

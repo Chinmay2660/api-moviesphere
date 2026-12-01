@@ -3,11 +3,11 @@ const express = require('express');
 const axios = require('axios');
 const cors = require('cors');
 const { getCached, setCached, getCacheControl } = require('./cache');
-const { rateLimit, downloadRateLimit } = require('./rateLimiter');
+const { rateLimit } = require('./rateLimiter');
 const { requireBrowserClient } = require('./lib/clientAccess');
 const { sanitizeTmdbQuery } = require('./lib/sanitizeTmdbQuery');
-const downloadRouter = require('./routes/download');
-const streamRouter = require('./routes/stream');
+
+const inflight = new Map();
 
 const app = express();
 const PORT = 8000;
@@ -30,7 +30,7 @@ if (missingEnv.length > 0) {
     );
 }
 
-const ALLOWED_PATH_PREFIXES = ['/movie', '/tv', '/search', '/trending', '/discover', '/genre', '/configuration'];
+const ALLOWED_PATH_PREFIXES = ['/movie', '/tv', '/search', '/trending', '/discover', '/genre', '/configuration', '/person'];
 
 const corsOrigins = require('./lib/clientAccess').parseAllowedOrigins();
 
@@ -43,7 +43,7 @@ app.get('/', (req, res) => {
         service: 'api-moviesphere',
         status: 'ok',
         configured: Boolean(process.env.BASE_URL && process.env.API_KEY),
-        endpoints: '/api/{movie|tv|search|trending|discover|genre|configuration}/…',
+        endpoints: '/api/{movie|tv|search|trending|discover|genre|configuration|person}/…',
     });
 });
 
@@ -56,10 +56,6 @@ app.get('/health', (req, res) => {
 
 app.use('/api', requireBrowserClient);
 app.use('/api', rateLimit);
-app.use('/api/download', downloadRateLimit);
-app.use('/api/download', downloadRouter);
-app.use('/api/stream', downloadRateLimit);
-app.use('/api/stream', streamRouter);
 
 // Simple retry helper for transient network errors like ECONNRESET
 async function fetchWithRetry(url, options, retries = 3, delayMs = 300) {
@@ -115,25 +111,33 @@ app.get('/api/{*path}', async (req, res) => {
     }
 
     const url = `${process.env.BASE_URL}${apiPath}`;
+    const flightKey = `${apiPath}?${JSON.stringify(Object.entries(req.query).sort())}`;
 
     try {
-        const response = await fetchWithRetry(
-            url,
-            {
-                headers: {
-                    Authorization: `Bearer ${process.env.ACCESS_TOKEN}`
+        // Concurrent identical cache misses share one TMDB request.
+        let flight = inflight.get(flightKey);
+        if (!flight) {
+            flight = fetchWithRetry(
+                url,
+                {
+                    // ACCESS_TOKEN is optional: api_key alone authenticates with TMDB v3.
+                    headers: process.env.ACCESS_TOKEN
+                        ? { Authorization: `Bearer ${process.env.ACCESS_TOKEN}` }
+                        : {},
+                    params: {
+                        api_key: process.env.API_KEY,
+                        region: 'IN',
+                        language: 'en-IN',
+                        ...sanitizeTmdbQuery(req.query),
+                    },
+                    timeout: 10000
                 },
-                params: {
-                    api_key: process.env.API_KEY,
-                    region: 'IN',
-                    language: 'en-IN',
-                    ...sanitizeTmdbQuery(req.query),
-                },
-                timeout: 10000
-            },
-            3,
-            300
-        );
+                3,
+                300
+            ).finally(() => inflight.delete(flightKey));
+            inflight.set(flightKey, flight);
+        }
+        const response = await flight;
 
         setCached(apiPath, req.query, response.data);
         res.set('Cache-Control', getCacheControl(apiPath));
